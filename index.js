@@ -14,7 +14,7 @@ const {
 const usersRouter = require("./src/routes/users");
 const adminRouter = require("./src/routes/admin");
 const chatRouter = require("./src/routes/chat");
-const { initSocket } = require("./src/socket");
+const { initSocket } = require("./src/routes/socket");
 
 const app = express();
 

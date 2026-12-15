@@ -1,5 +1,7 @@
 const { Server } = require("socket.io");
-const { getDb } = require("./db");
+const { getDb } = require("../db");
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function initSocket(httpServer, allowedOrigins) {
   const io = new Server(httpServer, {
@@ -17,15 +19,20 @@ function initSocket(httpServer, allowedOrigins) {
 
       const db = await getDb();
       const user = await db.collection("user").findOne(
-        { email },
+        { email: { $regex: `^${escapeRegex(email)}$`, $options: "i" } },
         { projection: { name: 1, email: 1, role: 1, disabled: 1 } }
       );
 
-      if (!user || user.disabled || !["student", "teacher"].includes(user.role)) {
+      const role = String(user?.role || "").trim().toLowerCase();
+      if (!user || user.disabled || !["student", "teacher"].includes(role)) {
         return next(new Error("Unauthorized user"));
       }
 
-      socket.user = user;
+      socket.user = {
+        ...user,
+        email: user.email.trim().toLowerCase(),
+        role,
+      };
       next();
     } catch (err) {
       next(new Error("Socket auth failed"));
@@ -33,7 +40,7 @@ function initSocket(httpServer, allowedOrigins) {
   });
 
   io.on("connection", (socket) => {
-    // Join personal room for notifications
+    console.log("Socket connected:", socket.user.email);
     socket.join(`user:${socket.user.email}`);
 
     socket.on("chat:join", async (roomId) => {
@@ -89,8 +96,12 @@ function initSocket(httpServer, allowedOrigins) {
           { $set: { lastMessage: cleanText, lastMessageAt: msg.createdAt } }
         );
 
-        // Broadcast to everyone in the conversation room
+        // Broadcast to room AND each participant's personal room
         io.to(roomId).emit("chat:new_message", msg);
+        for (const p of conv.participants) {
+          io.to(`user:${p.email.toLowerCase()}`).emit("chat:new_message", msg);
+        }
+
         ack?.({ ok: true, message: msg });
       } catch (err) {
         ack?.({ ok: false, message: "Failed to send message" });
