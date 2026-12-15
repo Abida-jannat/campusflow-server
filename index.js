@@ -1,3 +1,4 @@
+const http = require("http");
 const express = require("express");
 const cors = require("cors");
 const config = require("./src/config");
@@ -12,6 +13,8 @@ const {
 } = require("./src/http");
 const usersRouter = require("./src/routes/users");
 const adminRouter = require("./src/routes/admin");
+const chatRouter = require("./src/routes/chat");
+const { initSocket } = require("./src/socket");
 
 const app = express();
 
@@ -40,6 +43,7 @@ app.get(
 
 app.use("/users", usersRouter);
 app.use("/admin", adminRouter); // admin panel API (needs an admin token)
+app.use("/chat", chatRouter); // student-teacher real-time chat API
 
 app.use(notFoundHandler);
 app.use(errorHandler);
@@ -49,11 +53,21 @@ module.exports = app;
 // Local / normal hosting:  npm run dev  |  npm start
 // (On Vercel the file is imported instead, so we must not call listen().)
 if (require.main === module) {
+  const allowedOrigins = Array.isArray(config.corsOrigins)
+    ? config.corsOrigins
+    : [config.corsOrigins, "http://localhost:3000"].filter(Boolean);
+
+  const server = http.createServer(app);
+  initSocket(server, allowedOrigins);
+
   connectDb()
-    .then(() => app.listen(config.port, () => console.log(`Server listening on port ${config.port}`)))
+    .then(() =>
+      server.listen(config.port, () =>
+        console.log(`Server + Socket.IO listening on port ${config.port}`)
+      )
+    )
     .catch((error) => {
       console.error("MongoDB Connection Error:", error);
       process.exit(1);
     });
 }
-
