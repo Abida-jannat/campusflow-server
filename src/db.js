@@ -11,21 +11,31 @@ const client = new MongoClient(config.mongoUri, {
   serverApi: { version: ServerApiVersion.v1, strict: true, deprecationErrors: true },
   maxPoolSize: 10,
   serverSelectionTimeoutMS: 10000,
+  socketTimeoutMS: 20000,
 });
 
-let db;
+let connecting = null;
 
-async function connectDb() {
-  await client.connect();
-  db = client.db(config.dbName);
-  console.log("Connected successfully to MongoDB Atlas!");
-  return db;
+/** Connects once; a failed attempt is retried on the next call (no permanently-broken state). */
+function connectDb() {
+  if (!connecting) {
+    connecting = client
+      .connect()
+      .then(() => {
+        console.log("Connected successfully to MongoDB Atlas!");
+        return client.db(config.dbName);
+      })
+      .catch((err) => {
+        connecting = null;
+        throw err;
+      });
+  }
+  return connecting;
 }
 
-function getDb() {
-  if (!db) throw new Error("Database is not connected yet");
-  return db;
+/** Use inside request handlers:  const db = await getDb(); */
+async function getDb() {
+  return connectDb();
 }
 
 module.exports = { connectDb, getDb, client };
-

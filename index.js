@@ -1,80 +1,59 @@
-const { MongoClient, ServerApiVersion } = require('mongodb');
-const express = require('express');
-const dotenv = require('dotenv');
-const cors = require('cors');
-const dns = require('dns');
-
-dotenv.config();
-
-
-dns.setServers(['1.1.1.1', '8.8.8.8']);
+const express = require("express");
+const cors = require("cors");
+const config = require("./src/config");
+const { connectDb, getDb } = require("./src/db");
+const {
+  asyncHandler,
+  ok,
+  requestContext,
+  responseTimeout,
+  notFoundHandler,
+  errorHandler,
+} = require("./src/http");
+const usersRouter = require("./src/routes/users");
+const adminRouter = require("./src/routes/admin");
 
 const app = express();
-const port = process.env.PORT || 8000;
 
-app.use(cors({
-  origin: [
-    "http://localhost:3000",
-  "https://campus-flow-theta-bay.vercel.app",
-  ],
-  credentials: true
-}));
-app.use(express.json()); 
+app.disable("x-powered-by");
+app.use(requestContext); // request id + access log
+app.use(responseTimeout(20000)); // always answer, even if something hangs
+app.use(cors({ origin: config.corsOrigins, credentials: true }));
+app.use(express.json({ limit: "100kb" }));
 
-const uri = process.env.MONGODB_URI;
+app.get("/", (req, res) => ok(res, { service: "CampusFlow Server", status: "running" }));
 
-const client = new MongoClient(uri, {
-  serverApi: {
-    version: ServerApiVersion.v1,
-    strict: true,
-    deprecationErrors: true,
-  }
-});
+app.get(
+  "/health",
+  asyncHandler(async (req, res) => {
+    let database = "up";
+    try {
+      const db = await getDb();
+      await db.command({ ping: 1 });
+    } catch {
+      database = "down";
+    }
+    // 200 even if the database is down: the process itself is alive. Check `database`.
+    ok(res, { uptime: Math.round(process.uptime()), database });
+  })
+);
 
-async function run() {
-  try {
-    //await client.connect();
-    
-    const db = client.db("campus-flow");
-    const usersCollection = db.collection("users");
+app.use("/users", usersRouter);
+app.use("/admin", adminRouter); // admin panel API (needs an admin token)
 
-    console.log("Connected successfully to MongoDB Atlas!");
+app.use(notFoundHandler);
+app.use(errorHandler);
 
-    app.post("/users", async (req, res) => {
-      try {
-        const user = req.body;
-        console.log("Received User Data:", user);
+module.exports = app;
 
-
-        const result = await usersCollection.insertOne(user);
-
-        res.status(201).send({
-          success: true,
-          message: "User saved successfully",
-          insertedId: result.insertedId,
-        });
-      } catch (error) {
-        console.error("Error inserting user:", error);
-        res.status(500).send({
-          success: false,
-          message: "Failed to save user",
-        });
-      }
+// Local / normal hosting:  npm run dev  |  npm start
+// (On Vercel the file is imported instead, so we must not call listen().)
+if (require.main === module) {
+  connectDb()
+    .then(() => app.listen(config.port, () => console.log(`Server listening on port ${config.port}`)))
+    .catch((error) => {
+      console.error("MongoDB Connection Error:", error);
+      process.exit(1);
     });
-
-  } catch (error) {
-    console.error("MongoDB Connection Error:", error);
-  }
 }
 
-run().catch(console.dir);
-
-
-app.get('/', (req, res) => {
-  res.send('CampusFlow Server is running');
-});
-
-
-app.listen(port, () => {
-  console.log(`Server listening on port ${port}`);
-});

@@ -1,28 +1,27 @@
 const express = require("express");
 const { getDb } = require("../db");
+const { asyncHandler, ok, badRequest, validationError, conflict } = require("../http");
 
 const router = express.Router();
 
 const ALLOWED_ROLES = ["student", "teacher"];
-const text = (value, max = 100) =>
-  typeof value === "string" ? value.trim().slice(0, max) : "";
+const text = (value, max = 100) => (typeof value === "string" ? value.trim().slice(0, max) : "");
 
-// POST /users  - save a user profile.
-// Only whitelisted fields are stored (the old code inserted whatever the caller
-// sent, including any "role", and printed it to the logs).
-router.post("/", async (req, res, next) => {
-  try {
+// POST /users - save a user profile (only whitelisted fields are stored).
+router.post(
+  "/",
+  asyncHandler(async (req, res) => {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      throw badRequest("Request body must be a JSON object");
+    }
+
     const name = text(req.body.name);
     const email = text(req.body.email, 200).toLowerCase();
 
-    if (!name || !/^\S+@\S+\.\S+$/.test(email)) {
-      return res
-        .status(400)
-        .json({ success: false, message: "A valid name and email are required" });
-    }
+    if (!name) throw validationError("Name is required", { name: "Name is required" });
+    if (!/^\S+@\S+\.\S+$/.test(email)) throw validationError("A valid email is required", { email: "Invalid email" });
 
-    const users = getDb().collection("users");
-
+    const db = await getDb();
     const user = {
       name,
       email,
@@ -33,25 +32,13 @@ router.post("/", async (req, res, next) => {
       createdAt: new Date(),
     };
 
+    // Insert only if the email is new - no duplicate users.
+    const result = await db.collection("users").updateOne({ email }, { $setOnInsert: user }, { upsert: true });
+    if (result.upsertedCount === 0) throw conflict("User already exists");
 
-    const result = await users.updateOne(
-      { email },
-      { $setOnInsert: user },
-      { upsert: true }
-    );
-
-    if (result.upsertedCount === 0) {
-      return res.status(409).json({ success: false, message: "User already exists" });
-    }
-
-    res.status(201).json({
-      success: true,
-      message: "User saved successfully",
-      insertedId: result.upsertedId,
-    });
-  } catch (error) {
-    next(error);
-  }
-});
+    ok(res, { insertedId: result.upsertedId }, { status: 201, message: "User saved successfully" });
+  })
+);
 
 module.exports = router;
+

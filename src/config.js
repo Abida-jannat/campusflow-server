@@ -12,7 +12,9 @@ module.exports = {
   mongoUri: process.env.MONGODB_URI,
   dbName: process.env.MONGODB_DB || "campus-flow",
   isProduction: process.env.NODE_ENV === "production",
-  
+  // Shared secret with the website: it signs short-lived admin tokens, this server verifies them.
+  adminApiSecret: process.env.ADMIN_API_SECRET || "",
+  // Comma-separated list, e.g. CORS_ORIGINS=http://localhost:3000,https://campus-flow-theta-bay.vercel.app
   corsOrigins: (process.env.CORS_ORIGINS ||
     "http://localhost:3000,https://campus-flow-theta-bay.vercel.app")
     .split(",")
