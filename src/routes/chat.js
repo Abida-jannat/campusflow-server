@@ -1,16 +1,31 @@
 const express = require("express");
 const { ObjectId } = require("mongodb");
 const { getDb } = require("../db");
-const { asyncHandler, ok, badRequest, forbidden } = require("../http");
+const { asyncHandler, ok, badRequest, forbidden, notFound } = require("../http");
 
 const router = express.Router();
 
-const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const escapeRegex = (s) => String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function normalizeEmail(value) {
+  if (typeof value !== "string") return "";
+  return value.trim().toLowerCase();
+}
+
+function isValidEmail(email) {
+  return Boolean(email) && email.length <= 150 && EMAIL_REGEX.test(email);
+}
+
+function isValidRoomId(roomId) {
+  return typeof roomId === "string" && roomId.trim().length >= 3 && roomId.trim().length <= 240;
+}
 
 // Helper: Verify logged-in user via header or session check
 const requireUser = asyncHandler(async (req, res, next) => {
-  const email = (req.get("x-user-email") || "").trim().toLowerCase();
+  const email = normalizeEmail(req.get("x-user-email"));
   if (!email) throw forbidden("User email header missing");
+  if (!isValidEmail(email)) throw badRequest("Invalid user email header");
 
   const db = await getDb();
   const user = await db.collection("user").findOne(
@@ -24,7 +39,7 @@ const requireUser = asyncHandler(async (req, res, next) => {
     throw forbidden("Only students and teachers can use chat");
   }
 
-  req.user = { ...user, email: user.email.trim().toLowerCase(), role };
+  req.user = { ...user, email: normalizeEmail(user.email), role };
   req.db = db;
   next();
 });
@@ -50,7 +65,7 @@ router.get(
 
     const normalized = users.map((u) => ({
       ...u,
-      email: String(u.email || "").trim().toLowerCase(),
+      email: normalizeEmail(u.email),
       role: String(u.role || "").trim().toLowerCase(),
     }));
 
@@ -58,29 +73,26 @@ router.get(
   })
 );
 
-router.delete("/messages/:messageId", async (req, res) => {
-  try {
-    const email = String(req.headers["x-user-email"] || "").trim().toLowerCase();
-    const { messageId } = req.params;
-
-    if (!email || !ObjectId.isValid(messageId)) {
-      return res.status(400).json({ ok: false, message: "Invalid request" });
+// Delete a single message sent by the current user
+router.delete(
+  "/messages/:messageId",
+  asyncHandler(async (req, res) => {
+    const messageId = String(req.params.messageId || "").trim();
+    if (!ObjectId.isValid(messageId)) {
+      throw badRequest("Invalid messageId");
     }
 
-    const db = await getDb();
     const _id = new ObjectId(messageId);
-    const msg = await db.collection("messages").findOne({ _id });
-
+    const msg = await req.db.collection("messages").findOne({ _id });
     if (!msg) {
-      return res.status(404).json({ ok: false, message: "Message not found" });
+      throw notFound("Message not found");
     }
 
-    // শুধু যে মেসেজ পাঠিয়েছে সেই ডিলিট করতে পারবে
-    if (String(msg.senderEmail || "").trim().toLowerCase() !== email) {
-      return res.status(403).json({ ok: false, message: "Forbidden" });
+    if (normalizeEmail(msg.senderEmail) !== req.user.email) {
+      throw forbidden("You can only delete your own messages");
     }
 
-    await db.collection("messages").deleteOne({ _id });
+    await req.db.collection("messages").deleteOne({ _id });
 
     const io = req.app.get("io");
     if (io && msg.roomId) {
@@ -90,25 +102,26 @@ router.delete("/messages/:messageId", async (req, res) => {
       });
     }
 
-    return res.json({ ok: true, messageId });
-  } catch (err) {
-    console.error("Delete message error:", err);
-    return res.status(500).json({ ok: false, message: "Failed to delete message" });
-  }
-});
+    ok(res, { ok: true, messageId });
+  })
+);
 
 // Delete/clear chat only for the current user (other participant keeps their chat)
 router.delete(
   "/conversations/:roomId",
   asyncHandler(async (req, res) => {
-    const roomId = decodeURIComponent(req.params.roomId || "");
-    if (!roomId) throw badRequest("roomId is required");
+    const roomId = decodeURIComponent(String(req.params.roomId || "")).trim();
+    if (!isValidRoomId(roomId)) {
+      throw badRequest("Invalid roomId");
+    }
 
     const conv = await req.db.collection("conversations").findOne({
       roomId,
       "participants.email": req.user.email,
     });
-    if (!conv) throw forbidden("Not a participant of this conversation");
+    if (!conv) {
+      throw forbidden("Not a participant of this conversation");
+    }
 
     await req.db.collection("messages").updateMany(
       { roomId },
@@ -153,8 +166,9 @@ router.get(
 router.post(
   "/conversations",
   asyncHandler(async (req, res) => {
-    const peerEmail = String(req.body?.peerEmail || "").trim().toLowerCase();
+    const peerEmail = normalizeEmail(req.body?.peerEmail);
     if (!peerEmail) throw badRequest("peerEmail is required");
+    if (!isValidEmail(peerEmail)) throw badRequest("Invalid peerEmail format");
 
     const peer = await req.db.collection("user").findOne(
       {
@@ -164,13 +178,13 @@ router.post(
       { projection: { name: 1, email: 1, role: 1, department: 1 } }
     );
 
-    if (!peer) throw badRequest("User not found");
+    if (!peer) throw notFound("User not found");
     const peerRole = String(peer.role || "").trim().toLowerCase();
     if (peerRole === req.user.role) {
       throw forbidden("Chat is allowed only between a student and a teacher");
     }
 
-    const cleanPeerEmail = peer.email.trim().toLowerCase();
+    const cleanPeerEmail = normalizeEmail(peer.email);
     const sorted = [req.user.email, cleanPeerEmail].sort();
     const roomId = `chat_${sorted[0]}_${sorted[1]}`;
 
@@ -197,7 +211,11 @@ router.post(
 router.get(
   "/messages/:roomId",
   asyncHandler(async (req, res) => {
-    const { roomId } = req.params;
+    const roomId = decodeURIComponent(String(req.params.roomId || "")).trim();
+    if (!isValidRoomId(roomId)) {
+      throw badRequest("Invalid roomId");
+    }
+
     const conv = await req.db.collection("conversations").findOne({
       roomId,
       "participants.email": req.user.email,

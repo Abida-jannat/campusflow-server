@@ -1,6 +1,7 @@
 const http = require("http");
 const express = require("express");
 const cors = require("cors");
+const rateLimit = require("express-rate-limit");
 const config = require("./src/config");
 const { connectDb, getDb } = require("./src/db");
 const {
@@ -18,11 +19,50 @@ const { initSocket } = require("./src/routes/socket");
 
 const app = express();
 
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { ok: false, message: "Too many requests, please try again later." },
+});
+
+const strictLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { ok: false, message: "Too many actions, slow down a bit." },
+});
+
 app.disable("x-powered-by");
 app.use(requestContext); // request id + access log
 app.use(responseTimeout(20000)); // always answer, even if something hangs
 app.use(cors({ origin: config.corsOrigins, credentials: true }));
 app.use(express.json({ limit: "100kb" }));
+
+// Structured JSON log for monitoring & debugging
+app.use((req, res, next) => {
+  const startedAt = Date.now();
+  res.on("finish", () => {
+    console.log(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        requestId: req.id || null,
+        method: req.method,
+        path: req.originalUrl,
+        status: res.statusCode,
+        durationMs: Date.now() - startedAt,
+        userEmail: req.get("x-user-email") || null,
+      })
+    );
+  });
+  next();
+});
+
+app.use("/users", apiLimiter);
+app.use("/admin", apiLimiter);
+app.use("/chat", strictLimiter);
 
 app.get("/", (req, res) => ok(res, { service: "CampusFlow Server", status: "running" }));
 
